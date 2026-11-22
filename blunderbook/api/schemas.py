@@ -201,6 +201,7 @@ class EntryOut(BaseModel):
     due_on: date
     created_at: datetime
     updated_at: datetime
+    unflagged_at: datetime | None = None  # the last analysis didn't flag it (ROADMAP 21.4)
     game: GameOut
     explanation: ExplanationOut | None = None
 

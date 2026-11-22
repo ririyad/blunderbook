@@ -225,7 +225,8 @@ CREATE TABLE games (
   engine_name     TEXT, engine_depth INTEGER,
   imported_at     TEXT NOT NULL,
   import_id       INTEGER REFERENCES imports(id), -- NULL: a FEN entry, or saved before 0003
-  engine_threads  INTEGER, engine_hash_mb INTEGER  -- as applied; NULL: saved before 0004
+  engine_threads  INTEGER, engine_hash_mb INTEGER, -- as applied; NULL: saved before 0004
+  rules_version   INTEGER                     -- engine.RULES_VERSION it was judged by; NULL before 0005
 );
 
 CREATE TABLE positions (                       -- pass 1, every position (§7.6)
@@ -262,7 +263,15 @@ CREATE TABLE blunders (
   due_on          TEXT NOT NULL,              -- YYYY-MM-DD
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
+  unflagged_at    TEXT,                       -- the last analysis didn't flag it (reanalyse)
   UNIQUE (game_id, ply)
+);
+
+CREATE TABLE deleted_entries (                 -- moves whose entries you deleted (reanalyse)
+  game_id     INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  ply         INTEGER NOT NULL,
+  deleted_at  TEXT NOT NULL,
+  PRIMARY KEY (game_id, ply)
 );
 
 CREATE TABLE retest_attempts (
@@ -475,7 +484,8 @@ won't start and carries the `com.apple.quarantine` mark gets a message with the 
   twice in one file: the second is "Same game as game N — skipped". Importing the same file
   twice must add nothing.
 - Every analysed game is saved, even with no blunders, so it's skipped next time. Deleting an
-  entry keeps its game, so a deleted blunder doesn't come back on the next import. Games that
+  entry keeps its game, so a deleted blunder doesn't come back on the next import, and
+  records its move in `deleted_entries`, so `reanalyse` doesn't bring it back either. Games that
   need a side, games that fail to parse, and a game whose analysis stopped are not saved, so
   importing them again works.
 
@@ -677,6 +687,7 @@ They return **PGN text only**. The importer does everything else.
 | `engine set PATH` | Resolve a program or folder, check it's Stockfish, save it as `stockfish_path`. Saves nothing if the check fails. |
 | `engine clear` | Set `stockfish_path = ""` (look on PATH again). |
 | `import PATH [--side white\|black] [--depth N] [--stockfish PATH]` | Import a PGN file and save each game as soon as it's analysed (creates the DB if it's missing). `--side` applies to games with no name match; otherwise they're listed as needing a side. The report shows each new entry's id (`entry #12`). |
+| `reanalyse [--game ID] [--all] [--depth N] [--stockfish PATH]` | Analyse saved games again (FEN entries too, from the inaccuracy line) and save each as soon as it's done. Without `--all`, only games not judged by this engine, at this depth, by `engine.RULES_VERSION` (bump it when §7.6 or §7.7 changes), so running it again after Ctrl+C or an engine error picks up where it stopped. `--game` picks one game. Backs up first (`-pre-reanalyse`, without rotation); if that fails, nothing changes. Per game, in one transaction: new engine, depth, settings, rules version and positions. An entry still flagged gets the new engine facts, re-test answers and suggestions; your notes, confirmed causes, attempts and schedule stay. A new flag is a new entry, due today, unless you deleted that move's entry. An entry no longer flagged stays, with `unflagged_at`, and the Log says "Not flagged by the last analysis". A game that hits the safety limit is left as it was. Exits 1 only when it can't run or the engine fails. |
 | `fen "FEN" --move e2e4 [--opponent X] [--date YYYY-MM-DD] [--stockfish PATH]` | Quick entry for one position; you're the side to move. The move is UCI (`e7e8` promotes to a queen) or SAN. Logs it even below the blunder line, with its judgment (`??` / `?` / `?!`, or "as a missed win"). A move under the inaccuracy line, or Stockfish's own choice, isn't logged: there'd be nothing to re-test. The FEN must include the side to move. Logging the same entry again says "already logged (entry #N)" without running Stockfish. |
 | `sync [lichess\|chesscom\|all]` | Run adapters, then import. |
 | `serve [--port 8732] [--open]` | Start the web app on `127.0.0.1` only. It takes the port first: a busy port is a plain message and nothing is touched (on Windows the port is held exclusively, so two servers can't share it). Then the daily backup check, then the database is opened, created if missing or upgraded after a `-pre-migrate` backup, before the first request. Then each extension that's on is loaded and its database opened the same way; one that can't be used is a warning and is left out. Quiet: no access log. Ctrl+C stops it with exit 0. `--open` opens the page in the browser once the port listens; no browser is a message, not a failure. Imports started on the page run inside it. |

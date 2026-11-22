@@ -30,7 +30,7 @@ _Last updated: 2026-11-21_
 | M18 Game commentary | Planned | Collection: every move explained (what, why, what followed), from Stockfish's lines, with optional AI prose |
 | M19 Journal | Done (5/5) | Extension: fast chess notes in Markdown, with PGN and FEN that play on a board |
 | M20 Cost, not count | Planned | Patterns: what each cause, time control and opening costs you, in points per 10 games |
-| M21 Solid core | In progress (6/10) | Fewer false entries, the evals kept, `reanalyse`, more suggested causes, a fairer re-test |
+| M21 Solid core | In progress (7/10) | Fewer false entries, the evals kept, `reanalyse`, more suggested causes, a fairer re-test |
 
 **Order of work** (decided 2026-11-20, revised 2026-11-21, see Decided):
 
@@ -73,10 +73,11 @@ _Stage 6: the milestones planned before M21_
 
 The milestone and slice numbers stay as they are; only the order changes.
 
-**Next up:** 21.4, `blunderbook reanalyse` (stage 3; its rule still needs your yes).
-Done in M21 so far: 21.2, the clean-game fixture; 21.1, keep the evals; 21.10, the
-engine's safety limit; 21.3, check each flag with the move you played; 21.6, fairer
-re-test answers; 21.5, more suggested causes. M19, the Journal extension,
+**Next up:** M20, cost, not count (stage 4), then 21.9. Run `blunderbook reanalyse` once
+to bring your saved games up to the new rules. Done in M21 so far: 21.2, the clean-game
+fixture; 21.1, keep the evals; 21.10, the engine's safety limit; 21.3, check each flag with
+the move you played; 21.6, fairer re-test answers; 21.5, more suggested causes; 21.4,
+`reanalyse`. M19, the Journal extension,
 is done: notes in Markdown with PGN, FEN and moves in sentences that play on a board,
 boards that write, Analyse, history and export. Still to check from M19: the tab on a real
 phone at 390 px (Chrome on this Mac stops at 570 px, where it was checked). M17, the Profile extension,
@@ -2011,7 +2012,8 @@ The slices run in the Order of work at the top, not by number: stages 1 to 3 (21
         `root_moves` on `Engine.lines` and the `Analyser` protocol (test engines and the
         fake UCI engine's `searchmoves` too), and a FEN entry the check clears says so.
         CLAUDE.md §7.6 and the README explain it.
-- [ ] **21.4** `blunderbook reanalyse [--depth N] [--game ID]` (§9 change).
+- [x] **21.4** `blunderbook reanalyse [--depth N] [--game ID]` (§5 and §9 change, accepted
+      2026-11-21).
       - Games imported before missed wins were never re-analysed, and the desktop app will
         ship a newer Stockfish.
       - **Proposed rule:** run both passes again and save the new evals. An entry at the
@@ -2019,8 +2021,17 @@ The slices run in the Order of work at the top, not by number: stages 1 to 3 (21
         flag becomes a new entry. An entry that's no longer flagged stays, marked "not
         flagged by the last analysis", so nothing you wrote is lost. A `-pre-reanalyse`
         backup first, like restore.
-      - **To settle when it starts:** whether a still-flagged entry keeps its old
-        `accept_uci` or gets the new one.
+      - Settled: a still-flagged entry gets the new `accept_uci` (and the new suggestions);
+        an entry no longer flagged stays in Re-test; deletions are remembered; only
+        out-of-date games by default (`--all` for every one).
+      - Done 2026-11-22: migration `0005` (`games.rules_version`, `blunders.unflagged_at`,
+        `deleted_entries`), `engine.RULES_VERSION`, `repo.games_to_reanalyse` and
+        `repo.save_reanalysis` (one transaction per game), `repo.delete_blunder` remembers
+        the move, `importer.reanalyse` (the safety limit skips a game, an engine error stops
+        with the rest saved), the `reanalyse` command with its `-pre-reanalyse` backup, and
+        the Log's "Not flagged by the last analysis" line (`unflagged_at` on the entry).
+        Checked with Stockfish 19 at depth 12: an old missed mate comes back as a new entry.
+        Entries deleted before 0005 weren't recorded, so they can come back once.
 - [x] **21.5** More suggested causes (§7.7 change, accepted 2026-11-21). Today 5 of the 11
       are ever suggested; now 9.
       - **Missed their threat vs Hung a piece:** if the refutation's first move was already
@@ -2129,10 +2140,19 @@ dependency, still works, so that warning is filtered too.
 ## Open decisions
 
 - **2026-11-21: The M21 rule changes.** Each slice marked "§ change" waits for your yes or
-  no on its proposed rule (21.4, 21.7, 21.8 and 21.9).
+  no on its proposed rule (21.7, 21.8 and 21.9).
 
 ### Decided
 
+- **2026-11-21: How `reanalyse` treats your entries (21.4).**
+  - **No longer flagged: kept, marked, still re-tested.** Your notes are never lost, and
+    you decide whether to delete it.
+  - **Deletions are remembered** (`deleted_entries`), so a re-analysis adds new flags
+    (old games' missed wins) without bringing back what you deleted. Deletions before
+    this weren't recorded and can come back once.
+  - **Still flagged: new facts and new answers.** Notes, causes, attempts and schedule stay.
+  - **Only out-of-date games by default:** a rules version on each game makes a stopped
+    run resume; `--all` redoes everything.
 - **2026-11-21: The new suggested causes (21.5).**
   - **Opening gap uses `detect.phase` (move 10)**, not move 12: one opening line for the
     hint and the Collection's stats.

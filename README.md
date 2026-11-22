@@ -278,6 +278,24 @@ a missed win says so ("Logged 30. h3 as a missed win: entry #5."). If
 your move was the engine's own choice, or lost almost nothing, there's nothing to re-test, so
 it isn't logged.
 
+### Analyse your games again
+
+When Stockfish or Blunderbook's rules get better, bring the games you already have up to date:
+
+```sh
+blunderbook reanalyse            # games not judged by this Stockfish, depth and rules yet
+blunderbook reanalyse --game 12  # one game (its number is in the Games tab's address)
+blunderbook reanalyse --all      # every game, even those up to date
+```
+
+Your database is backed up first (a `-pre-reanalyse` copy). Your notes, confirmed causes,
+re-test history and schedule always stay. An entry that's still a blunder gets the new
+engine lines, re-test answers and suggestions. A move that's newly flagged, such as a missed
+win in a game from before missed wins existed, becomes a new entry, unless you deleted that
+entry before. An entry that's no longer flagged stays in your Log, marked "Not flagged by the
+last analysis": delete it if you agree. Stopped midway? Run it again: the games already done
+are skipped.
+
 ### Sync from Lichess and Chess.com
 
 Put your usernames in config.toml (`init` asks for them), then:
@@ -725,6 +743,7 @@ back to the next one.
 | `blunderbook import FILE [--side white\|black] [--depth N] [--stockfish PATH]` | Import a PGN file and log your blunders. |
 | `blunderbook fen "FEN" --move MOVE [--opponent NAME] [--date YYYY-MM-DD] [--stockfish PATH]` | Log one position and the move you played. |
 | `blunderbook sync [lichess\|chesscom\|all]` | Download your new games, then import them. |
+| `blunderbook reanalyse [--game ID] [--all] [--depth N] [--stockfish PATH]` | Analyse your saved games again with today's Stockfish and rules. Your notes stay. |
 | `blunderbook serve [--port 8732] [--open]` | Start the web app on `127.0.0.1`. |
 | `blunderbook print --out FILE.html [--ids 1,2] [--due]` | Write the A4 print page. |
 | `blunderbook backup [--to FOLDER]` | Back up the database, and each extension's, now. |

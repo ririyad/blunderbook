@@ -15,6 +15,7 @@ CLAUDE_MD = Path(__file__).parent.parent / "CLAUDE.md"
 TABLES = {
     "games",
     "positions",
+    "deleted_entries",
     "blunders",
     "retest_attempts",
     "sync_state",
@@ -57,8 +58,9 @@ def test_migrations_shipped_with_the_app() -> None:
         (2, "0002_explanations.sql"),
         (3, "0003_imports.sql"),
         (4, "0004_positions.sql"),
+        (5, "0005_reanalyse.sql"),
     ]
-    assert connection.latest_version() == 4
+    assert connection.latest_version() == 5
     for migration in migrations:
         assert not re.search(r"^\s*(BEGIN|COMMIT)\b", migration.sql, re.I | re.M)
 
@@ -390,7 +392,27 @@ def test_a_v3_database_keeps_its_games_with_no_positions(
     calls: list[int] = []
     with closing(connection.open_db(path, before_migrate=lambda: calls.append(1))) as conn:
         assert calls == [1]
-        assert connection.user_version(conn) == 4
+        assert connection.user_version(conn) == connection.latest_version()
         row = conn.execute("SELECT fingerprint, engine_threads, engine_hash_mb FROM games")
         assert tuple(row.fetchone()) == ("fp", None, None)
         assert conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0] == 0
+
+
+def test_a_v4_database_is_out_of_date_and_remembers_no_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 0005 upgrade: saved games have no rules version (reanalyse redoes them), entries
+    are flagged, and no deletion was recorded before it (ROADMAP 21.4)."""
+    path = tmp_path / "blunderbook.db"
+    first_four = connection.load_migrations()[:4]
+    with monkeypatch.context() as patch:
+        patch.setattr(connection, "load_migrations", lambda *_: first_four)
+        with closing(connection.open_db(path, create=True)) as conn:
+            conn.execute(
+                "INSERT INTO games (fingerprint, source, my_color, start_fen, pgn, imported_at) "
+                "VALUES ('fp', 'pgn', 'white', 'x', '1. e4 *', '2026-11-05T09:30:00+00:00')"
+            )
+    with closing(connection.open_db(path, before_migrate=lambda: None)) as conn:
+        assert connection.user_version(conn) == 5
+        assert conn.execute("SELECT rules_version FROM games").fetchone()[0] is None
+        assert conn.execute("SELECT COUNT(*) FROM deleted_entries").fetchone()[0] == 0

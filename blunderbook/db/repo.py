@@ -33,6 +33,7 @@ from blunderbook.core.models import (
     NewBlunder,
     NewGame,
     Outcome,
+    Reanalysis,
     SavedIds,
     ScoredPosition,
     Source,
@@ -72,6 +73,7 @@ _GAME_COLUMNS = (
     "import_id",
     "engine_threads",
     "engine_hash_mb",
+    "rules_version",
 )
 _BLUNDER_COLUMNS = (
     "game_id",
@@ -101,6 +103,27 @@ _BLUNDER_COLUMNS = (
     "due_on",
     "created_at",
     "updated_at",
+    "unflagged_at",
+)
+# The machine's part of an entry: what re-analysing a game replaces (ROADMAP 21.4). Your
+# notes, confirmed causes, attempts and schedule are never among them.
+_ENGINE_FACTS = (
+    "move_no",
+    "fen_before",
+    "played_uci",
+    "played_san",
+    "best_uci",
+    "best_san",
+    "best_line_san",
+    "refutation_san",
+    "accept_uci",
+    "eval_before",
+    "eval_after",
+    "swing",
+    "judgment",
+    "clock_left_s",
+    "time_spent_s",
+    "auto_causes",
 )
 
 _INSERT_GAME = (
@@ -179,6 +202,114 @@ def game_positions(conn: sqlite3.Connection, game_id: int) -> tuple[ScoredPositi
     return tuple(
         ScoredPosition(row["ply"], Eval.from_dict(json.loads(row["eval"])), row["best_uci"])
         for row in rows
+    )
+
+
+def games_to_reanalyse(
+    conn: sqlite3.Connection,
+    *,
+    engine_name: str,
+    depth: int,
+    rules_version: int,
+    everything: bool = False,
+    game_id: int | None = None,
+) -> list[Game]:
+    """The saved games ``reanalyse`` goes through, oldest saved first, FEN entries included
+    (ROADMAP 21.4). Without ``everything``, only those not yet judged by this engine, at this
+    depth, by these rules. ``game_id`` picks one game, up to date or not."""
+    if game_id is not None:
+        rows = conn.execute(f"{_SELECT_GAME} WHERE id = ?", (game_id,))
+    elif everything:
+        rows = conn.execute(f"{_SELECT_GAME} ORDER BY id")
+    else:
+        rows = conn.execute(
+            f"{_SELECT_GAME} WHERE engine_name IS NOT :name OR engine_depth IS NOT :depth"
+            " OR rules_version IS NOT :rules ORDER BY id",
+            {"name": engine_name, "depth": depth, "rules": rules_version},
+        )
+    return [_game(row) for row in rows]
+
+
+def save_reanalysis(
+    conn: sqlite3.Connection,
+    game: NewGame,
+    game_id: int,
+    blunders: Iterable[NewBlunder],
+    *,
+    positions: Sequence[ScoredPosition],
+    now: datetime | None = None,
+) -> Reanalysis:
+    """Save a game's new analysis in one transaction (ROADMAP 21.4).
+
+    The game's engine, depth, settings and rules version, and its positions, are replaced.
+    Each flagged move updates its entry's engine facts (``_ENGINE_FACTS``) and clears
+    ``unflagged_at``; your notes, confirmed causes, attempts and schedule stay. A flagged
+    move with no entry becomes a new one, due today, unless you deleted its entry
+    (``deleted_entries``). An entry the analysis no longer flags is kept and gets
+    ``unflagged_at``.
+    """
+    moment = _moment(now)
+    stamp = _timestamp(moment)
+    due = moment.astimezone().date()
+    with transaction(conn):
+        conn.execute(
+            "UPDATE games SET engine_name = ?, engine_depth = ?, engine_threads = ?,"
+            " engine_hash_mb = ?, rules_version = ?, analysis_status = 'done' WHERE id = ?",
+            (
+                game.engine_name,
+                game.engine_depth,
+                game.engine_threads,
+                game.engine_hash_mb,
+                game.rules_version,
+                game_id,
+            ),
+        )
+        conn.execute("DELETE FROM positions WHERE game_id = ?", (game_id,))
+        conn.executemany(
+            _INSERT_POSITION,
+            [(game_id, p.ply, _json(p.eval.to_dict()), p.best_uci) for p in positions],
+        )
+        existing = {
+            row["ply"]: row["id"]
+            for row in conn.execute("SELECT id, ply FROM blunders WHERE game_id = ?", (game_id,))
+        }
+        deleted = {
+            row["ply"]
+            for row in conn.execute("SELECT ply FROM deleted_entries WHERE game_id = ?", (game_id,))
+        }
+        added: list[int] = []
+        updated: list[int] = []
+        skipped: list[int] = []
+        seen: set[int] = set()
+        entry_at: list[tuple[int, int]] = []
+        for b in blunders:
+            seen.add(b.ply)
+            params = _blunder_params(game_id, b, stamp, due)
+            if b.ply in existing:
+                sets = ", ".join(f"{c} = :{c}" for c in _ENGINE_FACTS)
+                conn.execute(
+                    f"UPDATE blunders SET {sets}, unflagged_at = NULL, updated_at = :updated_at"
+                    " WHERE id = :id",
+                    {**params, "id": existing[b.ply]},
+                )
+                updated.append(existing[b.ply])
+                entry_at.append((b.ply, existing[b.ply]))
+            elif b.ply in deleted:
+                skipped.append(b.ply)
+            else:
+                added.append(int(conn.execute(_INSERT_BLUNDER, params).fetchone()[0]))
+                entry_at.append((b.ply, added[-1]))
+        gone = [entry_id for ply, entry_id in sorted(existing.items()) if ply not in seen]
+        conn.executemany(
+            "UPDATE blunders SET unflagged_at = ? WHERE id = ? AND unflagged_at IS NULL",
+            [(stamp, entry_id) for entry_id in gone],
+        )
+    return Reanalysis(
+        added=tuple(added),
+        updated=tuple(updated),
+        unflagged=tuple(gone),
+        skipped=tuple(skipped),
+        entry_at=tuple(entry_at),
     )
 
 
@@ -333,6 +464,7 @@ def _game_params(game: NewGame, stamp: str, import_id: int | None = None) -> dic
         "import_id": import_id,
         "engine_threads": game.engine_threads,
         "engine_hash_mb": game.engine_hash_mb,
+        "rules_version": game.rules_version,
     }
 
 
@@ -367,6 +499,7 @@ def _game(row: sqlite3.Row, prefix: str = "") -> Game:
         engine_depth=col("engine_depth"),
         engine_threads=col("engine_threads"),
         engine_hash_mb=col("engine_hash_mb"),
+        rules_version=col("rules_version"),
         imported_at=datetime.fromisoformat(col("imported_at")),
         import_id=col("import_id"),
     )
@@ -603,10 +736,25 @@ def record_sync(
     return state
 
 
-def delete_blunder(conn: sqlite3.Connection, blunder_id: int) -> bool:
+def delete_blunder(
+    conn: sqlite3.Connection, blunder_id: int, *, now: datetime | None = None
+) -> bool:
     """Delete one entry and its re-test history. Its game stays, so importing the game again
-    is still skipped. Returns False when there was no such entry."""
-    return conn.execute("DELETE FROM blunders WHERE id = ?", (blunder_id,)).rowcount > 0
+    is still skipped, and the move is remembered in ``deleted_entries``, so re-analysing the
+    game doesn't bring it back (ROADMAP 21.4). Returns False when there was no such entry."""
+    stamp = _timestamp(_moment(now))
+    with transaction(conn):
+        row = conn.execute(
+            "DELETE FROM blunders WHERE id = ? RETURNING game_id, ply", (blunder_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            "INSERT INTO deleted_entries (game_id, ply, deleted_at) VALUES (?, ?, ?)"
+            " ON CONFLICT (game_id, ply) DO UPDATE SET deleted_at = excluded.deleted_at",
+            (row["game_id"], row["ply"], stamp),
+        )
+    return True
 
 
 def get_explanation(conn: sqlite3.Connection, blunder_id: int) -> Explanation | None:
@@ -687,6 +835,7 @@ def _blunder_params(game_id: int, b: NewBlunder, stamp: str, due: date) -> dict[
         "due_on": due.isoformat(),
         "created_at": stamp,
         "updated_at": stamp,
+        "unflagged_at": None,
     }
 
 
@@ -727,6 +876,7 @@ def _blunder(row: sqlite3.Row, prefix: str = "") -> Blunder:
         due_on=date.fromisoformat(col("due_on")),
         created_at=datetime.fromisoformat(col("created_at")),
         updated_at=datetime.fromisoformat(col("updated_at")),
+        unflagged_at=_moment_or_none(col("unflagged_at")),
     )
 
 

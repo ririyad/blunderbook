@@ -120,6 +120,7 @@ def _detail(conn: sqlite3.Connection, entry: Entry) -> EntryOut:
         due_on=b.due_on,
         created_at=b.created_at,
         updated_at=b.updated_at,
+        unflagged_at=b.unflagged_at,
         game=game_out(g),
         explanation=explanation_out(repo.get_explanation(conn, b.id)),
     )

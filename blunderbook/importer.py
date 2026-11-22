@@ -8,6 +8,8 @@
 Only analysed games are saved (CLAUDE.md §7.4). Each is saved as soon as it's analysed, so
 if the engine stops, the games before it are kept and importing the file again finishes
 the rest.
+
+:func:`reanalyse` runs saved games through steps 2 and 3 again (ROADMAP 21.4).
 """
 
 import re
@@ -27,11 +29,13 @@ from blunderbook.core.models import (
     Batch,
     Color,
     Finding,
+    Game,
     GameAnalysis,
     Judgment,
     NewBlunder,
     NewGame,
     ParsedGame,
+    Reanalysis,
     SavedIds,
     SourceInfo,
     Thresholds,
@@ -329,6 +333,7 @@ def new_game(analysed: AnalysedGame) -> NewGame:
         engine_depth=analysed.analysis.depth,
         engine_threads=analysed.analysis.threads,
         engine_hash_mb=analysed.analysis.hash_mb,
+        rules_version=engine.RULES_VERSION,
         site_label=source.label,
         external_id=source.url or source.game_id,
         white=game.header("White"),
@@ -482,6 +487,137 @@ def _progress(
             raise Stopped
 
     return hook
+
+
+# ---------------------------------------------------------------- re-analysing saved games
+
+
+@dataclass(frozen=True, slots=True)
+class Reanalysed:
+    """One saved game analysed again, and what changed in its entries."""
+
+    game: Game  # as it was before
+    analysed: AnalysedGame
+    changes: Reanalysis
+
+
+@dataclass(frozen=True, slots=True)
+class ReanalyseResult:
+    done: tuple[Reanalysed, ...]  # each saved as soon as it was analysed
+    skipped: tuple[tuple[Game, str], ...]  # games left as they were, and why
+    error: str | None = None  # why the engine stopped, ready to show
+    stopped: bool = False
+
+    @property
+    def finished(self) -> bool:
+        return self.error is None and not self.stopped
+
+
+# Given a saved game, its place among them and how many there are, its progress reporter.
+GameProgressFor = Callable[[Game, int, int], AbstractContextManager[engine.Progress | None]]
+
+
+def requeue(game: Game) -> QueuedGame:
+    """A saved game, read again from its PGN, ready to analyse as the side you played.
+    Raises ValueError when the stored PGN no longer reads as one game."""
+    parsed = pgn.parse(game.pgn)
+    if len(parsed.games) != 1:
+        raise ValueError("Its saved PGN no longer reads as one game.")
+    (read,) = parsed.games
+    source = SourceInfo("fen", FEN_LABEL) if game.source == "fen" else detect_source(read.headers)
+    return QueuedGame(
+        1,
+        "ready",
+        read.headers,
+        game=read,
+        source=source,
+        fingerprint=game.fingerprint,
+        side=game.my_color,
+    )
+
+
+def reanalyse(
+    conn: sqlite3.Connection,
+    games: Sequence[Game],
+    analyser: engine.Analyser,
+    *,
+    depth: int,
+    thresholds: Thresholds,
+    progress_for: GameProgressFor | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    now: datetime | None = None,
+) -> ReanalyseResult:
+    """Analyse saved games again with today's engine and rules, and save each as soon as
+    it's done (ROADMAP 21.4, ``repo.save_reanalysis``). A FEN entry is judged from the
+    inaccuracy line, as when it was logged.
+
+    Like :func:`run`: a search that hits the safety limit skips its game, which stays as
+    it was; any other engine error stops, and the games already done stay saved. A game
+    stopped midway is left as it was, so running it again redoes it.
+    """
+    done: list[Reanalysed] = []
+    skipped: list[tuple[Game, str]] = []
+
+    def result(error: str | None = None, stopped: bool = False) -> ReanalyseResult:
+        return ReanalyseResult(tuple(done), tuple(skipped), error, stopped)
+
+    for k, game in enumerate(games, start=1):
+        if should_stop is not None and should_stop():
+            return result(stopped=True)
+        try:
+            queued = requeue(game)
+        except ValueError as exc:
+            skipped.append((game, str(exc)))
+            continue
+        flag_at: Judgment = "inaccuracy" if game.source == "fen" else "blunder"
+        reporter = (progress_for or _no_game_progress)(game, k, len(games))
+        try:
+            with reporter as report:
+                analysed = analyse(
+                    queued,
+                    analyser,
+                    depth=depth,
+                    thresholds=thresholds,
+                    progress=_progress(report, should_stop),
+                    flag_at=flag_at,
+                )
+        except Stopped:
+            return result(stopped=True)
+        except engine.EngineTimeout as exc:
+            why = f"Stockfish took over {exc.limit_s:g} s {exc.where}, so it was left as it was."
+            skipped.append((game, why))
+            continue
+        except engine.EngineError as exc:
+            return result(error=str(exc))
+        changes = repo.save_reanalysis(
+            conn,
+            new_game(analysed),
+            game.id,
+            [new_blunder(b) for b in analysed.blunders],
+            positions=analysed.analysis.positions,
+            now=now,
+        )
+        done.append(Reanalysed(game, analysed, changes))
+    return result()
+
+
+def _no_game_progress(game: Game, k: int, n: int) -> AbstractContextManager[None]:
+    return nullcontext()
+
+
+def reanalyse_summary(result: ReanalyseResult) -> str:
+    """``3 games re-analysed · 2 entries added · 5 updated · 1 no longer flagged``."""
+    parts = [_count(len(result.done), "game") + " re-analysed"]
+    if result.skipped:
+        parts.append(f"{len(result.skipped)} skipped")
+    added = sum(len(r.changes.added) for r in result.done)
+    updated = sum(len(r.changes.updated) for r in result.done)
+    unflagged = sum(len(r.changes.unflagged) for r in result.done)
+    parts.append(f"{added} {'entry' if added == 1 else 'entries'} added")
+    parts.append(f"{updated} updated")
+    if unflagged:
+        parts.append(f"{unflagged} no longer flagged")
+    return " \N{MIDDLE DOT} ".join(parts)
 
 
 # ---------------------------------------------------------------- FEN quick entry

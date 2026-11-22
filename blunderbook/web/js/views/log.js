@@ -284,6 +284,7 @@ function renderDetail() {
         <h2>${esc(moveLabel(e.move_no, g.my_color))}<span class="bad">${esc(e.played_san + mark)}</span>${e.judgment === "missed" ? " " + markPill("missed") : ""}</h2>
         <div class="meta">${meta.join(" · ")}</div>
       </div>${g.source !== "fen" ? `<a class="btn ghost" href="#games/${g.id}">See the whole game</a>` : ""}</div>
+      ${e.unflagged_at ? `<p class="small note" id="unflagged">Not flagged by the last analysis (${esc(g.engine_name || "Stockfish")}, depth ${esc(g.engine_depth ?? "?")}). It stays, with your notes and re-tests; delete it if you agree.</p>` : ""}
       <div class="moves">
         <div class="mvbox bad"><div class="k">I played</div><div class="v">${esc(e.played_san)}</div><div class="line">Refutation: ${esc(e.refutation_san || "—")}</div></div>
         <div class="mvbox good"><div class="k">Best was</div><div class="v">${esc(e.best_san)}</div><div class="line">${esc(e.best_line_san)}</div></div>

@@ -24,7 +24,7 @@ import typer
 
 from blunderbook import __version__, config, ext, importer, printing, sources, update
 from blunderbook.core import engine, pgn
-from blunderbook.core.models import Batch, Color, SyncSource, Totals
+from blunderbook.core.models import Batch, Color, Game, SyncSource, Totals
 from blunderbook.core.source import game_time
 from blunderbook.db import backup, connection, repo
 from blunderbook.sources.base import SyncError, redact
@@ -923,6 +923,128 @@ class _Progress:
         if self.live:
             sys.stderr.write("\r\033[K")
             sys.stderr.flush()
+
+
+# ---------------------------------------------------------------- reanalyse
+
+
+@app.command()
+def reanalyse(
+    game: Annotated[
+        int | None,
+        typer.Option("--game", min=1, help="Only this game (its id, as in #games/ID)."),
+    ] = None,
+    everything: Annotated[
+        bool,
+        typer.Option("--all", help="Every game, even those already up to date."),
+    ] = False,
+    depth: Annotated[
+        int | None,
+        typer.Option(min=1, help="Search depth per position. Default: engine_depth."),
+    ] = None,
+    stockfish: Annotated[
+        str | None,
+        typer.Option("--stockfish", help="Use this Stockfish this time."),
+    ] = None,
+) -> None:
+    """Analyse your saved games again with today's Stockfish and rules. Your notes stay."""
+    cfg = _load_config()
+    found = _find_engine(stockfish, cfg, probe=False)
+    if found.problem is not None:
+        _fail(f"Can't analyse: {found.problem}")
+    assert found.path is not None
+    use_depth = depth or cfg.engine_depth
+    with closing(_open_database("Can't re-analyse: the database can't be used.", cfg)) as conn:
+        try:
+            with engine.Engine.open(
+                [str(found.path)], threads=cfg.engine_threads, hash_mb=cfg.engine_hash_mb
+            ) as sf:
+                games = repo.games_to_reanalyse(
+                    conn,
+                    engine_name=sf.name,
+                    depth=use_depth,
+                    rules_version=engine.RULES_VERSION,
+                    everything=everything,
+                    game_id=game,
+                )
+                if game is not None and not games:
+                    _fail(f"There's no game #{game}.")
+                if not games:
+                    typer.echo(
+                        f"Every game is up to date ({sf.name}, depth {use_depth}). "
+                        "Use --all to analyse them again anyway."
+                    )
+                    return
+                _pre_reanalyse_backup(cfg)
+                typer.echo(
+                    f"Re-analysing {len(games)} {'game' if len(games) == 1 else 'games'} "
+                    f"with {sf.name} at depth {use_depth}."
+                )
+                _version_notes(sf.info)
+                result = importer.reanalyse(
+                    conn,
+                    games,
+                    sf,
+                    depth=use_depth,
+                    thresholds=cfg.thresholds,
+                    progress_for=lambda g, k, n: _Progress(f"Game #{g.id} ({k} of {n})"),
+                )
+        except engine.EngineError as exc:  # it couldn't start, or failed as it closed
+            _fail(f"Can't analyse: {exc}")
+    _print_reanalysis(result)
+    if result.error is not None:
+        _fail(
+            f"Analysis stopped: {result.error}\n"
+            "Run it again to finish: games already done are up to date, so they're skipped."
+        )
+
+
+def _pre_reanalyse_backup(cfg: config.Config) -> None:
+    """A -pre-reanalyse copy before anything changes, without rotation, like restore's.
+    If it can't be taken, nothing is changed."""
+    try:
+        snapshot = backup.take(
+            config.db_path(), config.backup_folder(cfg), keep=None, reason="pre-reanalyse"
+        )
+    except (config.ConfigError, backup.BackupError) as exc:
+        _fail(f"Can't back up the database first, so nothing was changed: {exc}")
+    typer.echo(f"Backed up the database first:\n  {snapshot.backup.path}")
+
+
+def _print_reanalysis(result: importer.ReanalyseResult) -> None:
+    for done in result.done:
+        changes = done.changes
+        if not (changes.added or changes.updated or changes.unflagged or changes.skipped):
+            continue
+        typer.echo("")
+        typer.echo(_saved_game_heading(done.game))
+        for found in done.analysed.blunders:
+            label = f"{found.finding.ply.label}{_MARKS[found.finding.judgment]}"
+            entry = changes.entry(found.finding.ply.index)
+            if entry is None:
+                typer.echo(f"  {label}  you deleted this entry, so it stays deleted")
+            elif entry in changes.added:
+                typer.echo(f"  {label}  new: entry #{entry}")
+            else:
+                typer.echo(f"  {label}  entry #{entry} updated")
+        for entry in changes.unflagged:
+            typer.echo(f"  entry #{entry} is no longer flagged; it stays, with your notes")
+    for game, why in result.skipped:
+        typer.echo("")
+        typer.echo(_saved_game_heading(game))
+        typer.echo(f"  {why}")
+    typer.echo("")
+    typer.echo(importer.reanalyse_summary(result))
+
+
+def _saved_game_heading(game: Game) -> str:
+    if game.source == "fen":
+        parts = [f"FEN entry #{game.id}"]
+    else:
+        parts = [f"Game #{game.id}", f"{game.white or '?'} vs {game.black or '?'}"]
+    if game.played_on is not None:
+        parts.append(game.played_on.isoformat())
+    return " \N{MIDDLE DOT} ".join(parts)
 
 
 # ---------------------------------------------------------------- fen

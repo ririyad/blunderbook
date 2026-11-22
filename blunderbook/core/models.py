@@ -272,6 +272,7 @@ class NewGame:
     engine_depth: int
     engine_threads: int | None = None  # as applied; None before 0004 or when unknown
     engine_hash_mb: int | None = None
+    rules_version: int | None = None  # engine.RULES_VERSION it was judged by; None before 0005
     site_label: str | None = None
     external_id: str | None = None  # site game id when known
     white: str | None = None
@@ -295,6 +296,21 @@ class Game(NewGame):
     analysis_status: AnalysisStatus
     imported_at: datetime
     import_id: int | None = None  # None for FEN entries and games saved before 0003
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Reanalysis:
+    """What re-analysing one saved game changed (ROADMAP 21.4), entry ids in move order."""
+
+    added: tuple[int, ...]  # new flags: new entries
+    updated: tuple[int, ...]  # still flagged: new engine facts, your notes kept
+    unflagged: tuple[int, ...]  # no longer flagged: kept and marked
+    skipped: tuple[int, ...]  # plies flagged again whose entries you had deleted
+    entry_at: tuple[tuple[int, int], ...] = ()  # (ply, entry id) per flag kept, move order
+
+    def entry(self, ply: int) -> int | None:
+        """The entry a flagged ply was saved to, or None when its entry was deleted."""
+        return dict(self.entry_at).get(ply)
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +382,7 @@ class Blunder(NewBlunder):
     due_on: date
     created_at: datetime
     updated_at: datetime
+    unflagged_at: datetime | None = None  # the last analysis didn't flag it (21.4)
 
 
 def needs_notes(blunder: Blunder) -> bool:

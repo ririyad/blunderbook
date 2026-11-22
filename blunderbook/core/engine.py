@@ -44,6 +44,9 @@ from blunderbook.core.models import (
 
 MIN_STOCKFISH_MAJOR: Final = 17
 MULTIPV: Final = 5  # pass 2 asks for the top 5 moves (ROADMAP 21.6)
+# The analysis rules a game is judged by (§7.6 flags and answers, §7.7 suggestions). Bump it
+# when they change: `blunderbook reanalyse` redoes games judged by an older version.
+RULES_VERSION: Final = 1
 SEARCH_LIMIT_S: Final = 120.0  # a safety limit per search; depth 16 takes well under 1 s
 
 _VERSION: Final = re.compile(r"Stockfish (\d+)(?:\.(\d+))?\b")
