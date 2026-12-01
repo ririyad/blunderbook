@@ -38,6 +38,9 @@ from blunderbook.api.schemas import (
     RetestQueue,
     SourceCountOut,
     SpeedCountOut,
+    UpdateCheckOut,
+    UpdateStartedOut,
+    UpdateStateOut,
 )
 from blunderbook.core.models import CAUSES, Judgment
 
@@ -391,6 +394,7 @@ PATTERNS_JS = WEB / "js" / "views" / "patterns.js"
 IMPORT_JS = WEB / "js" / "views" / "import.js"
 EXPLAIN_JS = WEB / "js" / "explain.js"
 GAMES_JS = WEB / "js" / "views" / "games.js"
+UPDATE_JS = WEB / "js" / "update.js"
 
 
 @pytest.mark.parametrize(
@@ -417,6 +421,9 @@ GAMES_JS = WEB / "js" / "views" / "games.js"
         (GAMES_JS, r"\bdetail\.batch\.(\w+)", (ImportOut,)),
         (GAMES_JS, r"\be\.(\w+)", (GameEntryOut,)),
         (GAMES_JS, r"\bm\.(\w+)", (MoveOut,)),
+        (UPDATE_JS, r"\b(?:state|now)\.(\w+)", (UpdateStateOut,)),
+        (UPDATE_JS, r"\bfound\.(\w+)", (UpdateCheckOut,)),
+        (UPDATE_JS, r"\bstarted\.(\w+)", (UpdateStartedOut,)),
     ],
     ids=[
         "queue item",
@@ -440,6 +447,9 @@ GAMES_JS = WEB / "js" / "views" / "games.js"
         "game import",
         "game entry",
         "game move",
+        "update state",
+        "update check",
+        "update started",
     ],
 )
 def test_views_read_only_fields_the_api_sends(

@@ -10,6 +10,9 @@ one ``--with`` for each extension, so none is left out.
 Windows locks a running program's files, so this command can't reinstall itself there: it
 hands the reinstall to a PowerShell window that waits for Blunderbook to exit (and for any
 running ``serve``), then runs uv. On macOS and Linux uv runs here.
+
+The page's "Check for updates" (M22) uses the same steps: ``serve`` stops, reinstalls, and
+starts again (``relaunch``), in this process on macOS and Linux, in that window on Windows.
 """
 
 import json
@@ -122,6 +125,18 @@ def _extensions() -> list[tuple[str, str | None]]:
     return found
 
 
+def availability() -> str | None:
+    """Why this copy can't be updated, or None when it can: installed from a git folder,
+    with git and uv on PATH. No network."""
+    try:
+        source()
+        program("git")
+        program("uv")
+    except UpdateError as exc:
+        return str(exc)
+    return None
+
+
 def available(folder: Path) -> list[str]:
     """The extensions in the folder's ``extensions/``, by name."""
     root = folder / "extensions"
@@ -162,6 +177,13 @@ def _capture(args: Sequence[str], cwd: Path | None = None) -> subprocess.Complet
 def _show(args: Sequence[str]) -> int:
     """Run a program with its output on this terminal (uv), and give its exit code."""
     return subprocess.run(list(args), check=False).returncode
+
+
+def _exec(args: Sequence[str]) -> None:
+    """Become ``args``: the same process, now the new program (macOS and Linux)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(args[0], list(args))
 
 
 def _spawn(args: Sequence[str]) -> None:
@@ -250,14 +272,24 @@ def _ps(value: str) -> str:
 
 
 def windows_script(
-    command: Sequence[str], *, done: str, enable: str | None, pid: int, parent: int
+    command: Sequence[str],
+    *,
+    done: str,
+    enable: str | None,
+    pid: int,
+    parent: int,
+    relaunch: Sequence[str] | None = None,
 ) -> str:
     """The PowerShell the new window runs: wait for this process and its launcher, then
-    for any other running Blunderbook (``serve``), then reinstall, and keep the window open
-    until you've read it."""
+    for any other running Blunderbook (``serve``), then reinstall, run ``relaunch`` (the
+    page's update starts ``serve`` again here), and keep the window open until you've read
+    it."""
     enabling = ""
     if enable is not None:
         enabling = f"  & 'blunderbook' 'ext' 'enable' {_ps(enable)}\n"
+    relaunching = ""
+    if relaunch is not None:
+        relaunching = f"  & {' '.join(_ps(part) for part in relaunch)}\n"
     return (
         "$Host.UI.RawUI.WindowTitle = 'Blunderbook update'\n"
         f"$wait = @({pid})\n"
@@ -279,6 +311,7 @@ def windows_script(
         f"{enabling}"
         "  Write-Host ''\n"
         f"  Write-Host {_ps(done)}\n"
+        f"{relaunching}"
         "} else {\n"
         "  Write-Host ''\n"
         "  Write-Host 'The reinstall failed. Run blunderbook update again.'\n"
@@ -287,13 +320,25 @@ def windows_script(
     )
 
 
-def reinstall(command: Sequence[str], *, done: str, enable: str | None = None) -> int:
-    """Reinstall with ``command``, then turn on ``enable`` from the new install. Gives the
-    exit code; on Windows the work goes on in a new window after this command ends."""
+def reinstall(
+    command: Sequence[str],
+    *,
+    done: str,
+    enable: str | None = None,
+    relaunch: Sequence[str] | None = None,
+) -> int:
+    """Reinstall with ``command``, then turn on ``enable`` from the new install, then become
+    ``relaunch`` (a ``blunderbook`` command; it never returns when it starts). Gives the exit
+    code; on Windows the work goes on in a new window after this command ends."""
     if WINDOWS:
         shell = program("powershell")
         script = windows_script(
-            command, done=done, enable=enable, pid=os.getpid(), parent=os.getppid()
+            command,
+            done=done,
+            enable=enable,
+            pid=os.getpid(),
+            parent=os.getppid(),
+            relaunch=relaunch,
         )
         _spawn([shell, "-NoProfile", "-Command", script])
         return 0
@@ -308,4 +353,10 @@ def reinstall(command: Sequence[str], *, done: str, enable: str | None = None) -
             code = _show([found, "ext", "enable", enable])
     if code == 0:
         print(done)
+    if code == 0 and relaunch is not None:
+        found = shutil.which(relaunch[0])
+        if found is None:
+            print(f"Now run: {' '.join(relaunch)}")
+        else:
+            _exec([found, *relaunch[1:]])
     return code

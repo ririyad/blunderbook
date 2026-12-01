@@ -338,9 +338,7 @@ def update_(
         else:
             typer.echo("Reinstalling it as it is, in case an earlier update didn't finish.")
         head = pending.upstream if pending.new else pending.head
-        _leave_out_gone()
-        command = update.uv_command(uv, folder, update.extension_specs())
-        code = update.reinstall(command, done=f"Blunderbook is up to date ({head}).")
+        code = _reinstall(folder, uv, head)
     except update.UpdateError as exc:
         _fail(f"{exc}")
     if update.WINDOWS:
@@ -348,6 +346,14 @@ def update_(
     elif code != 0:
         typer.echo("The reinstall failed. Run blunderbook update again.", err=True)
     raise typer.Exit(code)
+
+
+def _reinstall(folder: Path, uv: str, head: str, relaunch: list[str] | None = None) -> int:
+    """The end of an update, from the command or the page: leave out the extensions that
+    left Blunderbook, reinstall it with every other one, then run ``relaunch``."""
+    _leave_out_gone()
+    command = update.uv_command(uv, folder, update.extension_specs())
+    return update.reinstall(command, done=f"Blunderbook is up to date ({head}).", relaunch=relaunch)
 
 
 def _leave_out_gone() -> None:
@@ -1157,6 +1163,7 @@ def serve(
     """
     cfg = _load_config()
     sock = _listen(port)  # first: a busy port changes nothing
+    updating: list[str] = []  # the commit an update from the page goes to
     try:
         _daily_backup(cfg)
         with closing(_open_database("Can't start: the database can't be used.", cfg)):
@@ -1167,9 +1174,14 @@ def serve(
 
         from blunderbook.api.app import create_app
 
+        def restart(upstream: str) -> None:
+            """The page's update: stop, so the reinstall can replace our files."""
+            updating.append(upstream)
+            server.should_exit = True
+
         server = uvicorn.Server(
             uvicorn.Config(
-                create_app(config.db_path(), extensions),
+                create_app(config.db_path(), extensions, restart=restart),
                 log_level="warning",
                 access_log=False,
                 timeout_graceful_shutdown=5,
@@ -1190,7 +1202,32 @@ def serve(
             server.run(sockets=[sock])
     finally:
         sock.close()
+    if updating:
+        _restart_updated(port, updating[0])
     typer.echo("Stopped.")
+
+
+def _restart_updated(port: int, head: str) -> None:
+    """After "Update and restart" on the page: the folder is up to date, the server has
+    stopped; reinstall, then start serve again on the same port. On macOS and Linux this
+    process becomes the new serve; on Windows the reinstall's window starts it."""
+    typer.echo("Updating Blunderbook from the page. It starts again when it's done.")
+    try:
+        code = _reinstall(
+            update.source(),
+            update.program("uv"),
+            head,
+            relaunch=["blunderbook", "serve", "--port", str(port)],
+        )
+    except update.UpdateError as exc:
+        _fail(f"{exc}\nRun blunderbook update, then blunderbook serve.")
+    if update.WINDOWS:
+        typer.echo("Reinstalling in a new window. It starts Blunderbook again when it's done.")
+        raise typer.Exit(0)
+    if code == 0:  # reinstalled, but blunderbook isn't on PATH to start again: it said so
+        raise typer.Exit(0)
+    typer.echo("The reinstall failed. Run blunderbook update, then blunderbook serve.", err=True)
+    raise typer.Exit(code or 1)
 
 
 def _serve_extensions(cfg: config.Config) -> tuple[ext.Extension, ...]:

@@ -21,7 +21,7 @@ import uvicorn
 from conftest import LATEST, with_next_migration
 from typer.testing import CliRunner
 
-from blunderbook import config
+from blunderbook import config, update
 from blunderbook.cli import DEFAULT_PORT, app
 from blunderbook.core.models import NewGame
 from blunderbook.db import backup, connection, repo
@@ -358,3 +358,81 @@ def test_a_broken_extension_is_left_out(
     assert "Extensions:" not in result.output
     (server,) = runs.servers
     assert server.config.app.state.extensions == {}
+
+
+# ---------------------------------------------------------------- an update from the page
+
+
+class Restarted:
+    """The page pressed "Update and restart" while serve ran; uv and exec only recorded."""
+
+    def __init__(self) -> None:
+        self.ran: list[list[str]] = []
+        self.execs: list[list[str]] = []
+        self.spawned: list[list[str]] = []
+        self.code = 0
+
+
+@pytest.fixture
+def restarted(monkeypatch: pytest.MonkeyPatch) -> Restarted:
+    seen = Restarted()
+
+    def run(self: uvicorn.Server, sockets: list[socket.socket] | None = None) -> None:
+        self.config.app.state.restart("def5678")  # what POST /api/update does
+        assert self.should_exit  # uvicorn finishes the answer, then stops
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    monkeypatch.setattr(update, "source", lambda: Path("/apps/blunderbook"))
+    monkeypatch.setattr(update, "program", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(update, "extension_specs", lambda: ["/apps/blunderbook/extensions/journal"])
+    monkeypatch.setattr(update, "gone", lambda: [])
+    monkeypatch.setattr(update, "WINDOWS", False)
+    monkeypatch.setattr(update, "_show", lambda args: seen.ran.append(list(args)) or seen.code)
+    monkeypatch.setattr(update, "_exec", lambda args: seen.execs.append(list(args)))
+    monkeypatch.setattr(update, "_spawn", lambda args: seen.spawned.append(list(args)))
+    monkeypatch.setattr(update.shutil, "which", lambda name: f"/home/me/.local/bin/{name}")
+    return seen
+
+
+def test_an_update_from_the_page_reinstalls_and_starts_again(
+    cfg_file: Path, db_file: Path, port: int, restarted: Restarted
+) -> None:
+    result = serve(port)
+    assert result.exit_code == 0, result.output
+    assert restarted.ran == [
+        [
+            "/bin/uv",
+            "tool",
+            "install",
+            "--reinstall",
+            str(Path("/apps/blunderbook")),
+            "--with",
+            "/apps/blunderbook/extensions/journal",
+        ]
+    ]  # the same command as blunderbook update
+    assert restarted.execs == [["/home/me/.local/bin/blunderbook", "serve", "--port", str(port)]]
+    assert "Updating Blunderbook from the page." in result.output
+    assert "Blunderbook is up to date (def5678)." in result.output
+    assert "Stopped." not in result.output
+
+
+def test_a_failed_reinstall_from_the_page(
+    cfg_file: Path, db_file: Path, port: int, restarted: Restarted
+) -> None:
+    restarted.code = 2
+    result = serve(port)
+    assert result.exit_code == 2
+    assert restarted.execs == []
+    assert "The reinstall failed. Run blunderbook update, then blunderbook serve." in result.output
+
+
+def test_an_update_from_the_page_on_windows(
+    cfg_file: Path, db_file: Path, port: int, restarted: Restarted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(update, "WINDOWS", True)
+    result = serve(port)
+    assert result.exit_code == 0, result.output
+    assert restarted.ran == [] and restarted.execs == []  # the window does both
+    ((*_, script),) = restarted.spawned
+    assert f"& 'blunderbook' 'serve' '--port' '{port}'" in script
+    assert "It starts Blunderbook again when it's done." in result.output

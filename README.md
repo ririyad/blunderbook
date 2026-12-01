@@ -107,6 +107,13 @@ files. On Windows the reinstall finishes in a new window, which waits for `blund
 to stop first. By hand, it's `git pull`, then
 `uv tool install --reinstall . --with ./extensions/journal` (one `--with` per extension).
 
+You can update from the page too. **Check for updates**, at the bottom of every tab, fetches
+and lists what's new. **Update and restart** does what `blunderbook update` does, then
+`blunderbook serve` starts again on the same port, and the page reloads when it's back.
+Your extensions are updated with it. It waits while an import runs. On Windows, a new window
+reinstalls Blunderbook and starts it again. A development copy (`uv run`) says to use
+`git pull` and `uv sync` instead.
+
 To run it without installing, use `uv sync` once, then `uv run blunderbook ...` from this
 folder.
 
@@ -755,7 +762,7 @@ back to the next one.
 | `blunderbook ai set-key` | Save your OpenRouter key, typed hidden. Empty removes it. |
 | `blunderbook ai model NAME` | Save the model that writes explanations. |
 | `blunderbook ai on` / `off` | Show or hide the "Explain this blunder" button. |
-| `blunderbook update [--check]` | Update Blunderbook and your extensions from its git folder. `--check` only lists what's new. |
+| `blunderbook update [--check]` | Update Blunderbook and your extensions from its git folder. `--check` only lists what's new. The page's footer does the same (**Check for updates**). |
 | `blunderbook ext list` | Show installed extensions and which are on. |
 | `blunderbook ext install NAME` | Install an extension from the `extensions` folder and turn it on. |
 | `blunderbook ext enable NAME` / `disable NAME` | Turn an extension on or off; restart `serve` to see it. Turning one off keeps its data. |
@@ -818,6 +825,9 @@ providers that may keep requests. Pick another with `blunderbook ai model NAME`.
 - With the Profile extension on, its Refresh ratings button and `blunderbook profile
   refresh` ask Lichess and Chess.com for your ratings. It sends your username to the site it belongs to, and your
   `[chesscom] contact` to Chess.com. Your Lichess token isn't sent.
+- `blunderbook update`, and **Check for updates** or **Update and restart** on the page,
+  run `git fetch` in the folder Blunderbook was installed from, which reaches that folder's
+  own remote (GitHub, for a clone).
 - Backups are local files. They leave your computer only if you put the backup folder inside
   a folder your cloud drive syncs.
 

@@ -388,3 +388,28 @@ class FenOut(BaseModel):
     message: str
     entry_id: int | None
     notes: list[str]
+
+
+class UpdateStateOut(BaseModel):
+    """The footer: the version, and whether the page can update this copy (no network)."""
+
+    version: str
+    boot: str  # a new id each time the server starts: the page sees it come back
+    reason: str | None  # why it can't update ("This is a development copy: ..."); None: it can
+    windows: bool  # the reinstall finishes in a window of its own
+
+
+class UpdateCheckOut(BaseModel):
+    """What a fetch found: the commits between this copy and its upstream."""
+
+    head: str
+    upstream: str
+    new: list[str]  # "abc1234 subject", newest first, at most update.SHOWN
+    more: int  # new commits not listed
+    extensions: list[str]  # installed ones it keeps: title when on ("Journal"), else name
+    gone: list[str]  # installed extensions no longer in Blunderbook: left out, turned off
+
+
+class UpdateStartedOut(BaseModel):
+    upstream: str  # the commit it updates to
+    windows: bool

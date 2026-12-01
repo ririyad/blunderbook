@@ -5,7 +5,8 @@ daily backup). Each request opens its own connection.
 """
 
 import mimetypes
-from collections.abc import AsyncIterator, Sequence
+import secrets
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from . import (
     routes_import,
     routes_patterns,
     routes_retest,
+    routes_update,
 )
 from .jobs import ImportJobs
 from .schemas import ExtensionOut
@@ -81,10 +83,17 @@ class _Web(StaticFiles):
         return response
 
 
-def create_app(db_path: Path, extensions: Sequence[ext.Extension] = ()) -> FastAPI:
+def create_app(
+    db_path: Path,
+    extensions: Sequence[ext.Extension] = (),
+    *,
+    restart: Callable[[str], None] | None = None,
+) -> FastAPI:
     """The app for the database at ``db_path``, with ``extensions`` (loaded and checked,
     their databases opened by ``serve``): each one's routes at ``/api/ext/<name>``, and its
-    page files at ``/ext/<name>/``, served like the page's own."""
+    page files at ``/ext/<name>/``, served like the page's own. ``restart`` is how
+    ``serve`` stops to finish an update from the page, given the commit it updates to; with
+    none, the page can't update."""
     # Some Windows registries map .js to text/plain, and browsers refuse to run a module
     # served that way. Python reads the registry, so set the types the page needs.
     mimetypes.add_type("text/javascript", ".js")
@@ -106,6 +115,8 @@ def create_app(db_path: Path, extensions: Sequence[ext.Extension] = ()) -> FastA
     app.state.db_path = db_path
     app.state.jobs = jobs
     app.state.extensions = {extension.name: extension for extension in extensions}
+    app.state.restart = restart
+    app.state.boot = secrets.token_hex(8)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOCAL_HOSTS))
     app.include_router(routes_blunders.router)
     app.include_router(routes_games.router)
@@ -113,6 +124,7 @@ def create_app(db_path: Path, extensions: Sequence[ext.Extension] = ()) -> FastA
     app.include_router(routes_patterns.router)
     app.include_router(routes_import.router)
     app.include_router(routes_explain.router)
+    app.include_router(routes_update.router)
 
     pages: list[tuple[ext.Extension, Path]] = []
     for extension in extensions:

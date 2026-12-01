@@ -43,6 +43,7 @@ NEEDS_SIDE: Final = (
 )
 NO_GAMES: Final = "No games found in this PGN."
 BUSY: Final = "An import is already running. Wait for it to finish."
+STOPPING: Final = "Blunderbook is stopping. Wait for it to start again, then try once more."
 AGAIN: Final = "Import the same games again to analyse the rest. Games already saved are skipped."
 
 
@@ -220,13 +221,27 @@ class ImportJobs:
 
     def _claim(self) -> None:
         with self._lock:
-            if self._busy or self._stop.is_set():
+            if self._busy:
                 raise Busy(BUSY)
+            if self._stop.is_set():
+                raise Busy(STOPPING)
             self._busy = True
 
     def _release(self) -> None:
         with self._lock:
             self._busy = False
+
+    def close(self) -> None:
+        """Refuse every new import and FEN entry: the server is about to stop for an update.
+        Raises Busy while one runs. :meth:`reopen` undoes it when the update can't go on."""
+        with self._lock:
+            if self._busy:
+                raise Busy(BUSY)
+            self._stop.set()
+
+    def reopen(self) -> None:
+        with self._lock:
+            self._stop.clear()
 
     @contextmanager
     def engine_slot(self) -> Iterator[None]:

@@ -324,6 +324,70 @@ def test_the_windows_script() -> None:
     assert script.index("Wait-Process") < script.index("'--reinstall'") < script.index("'enable'")
 
 
+def test_the_windows_script_starts_serve_again() -> None:
+    """The page's update: after the reinstall, the window runs serve on the same port."""
+    script = update.windows_script(
+        ["uv", "tool", "install"],
+        done="Done.",
+        enable=None,
+        pid=1,
+        parent=2,
+        relaunch=["blunderbook", "serve", "--port", "8732"],
+    )
+    assert "& 'blunderbook' 'serve' '--port' '8732'" in script
+    success = script.index("if ($LASTEXITCODE -eq 0)")
+    assert success < script.index("Write-Host 'Done.'") < script.index("'serve'")
+    assert script.index("'serve'") < script.index("} else {")  # only after a reinstall
+    assert "'serve'" not in update.windows_script(
+        ["uv"], done="Done.", enable=None, pid=1, parent=2
+    )
+
+
+def test_posix_relaunch_becomes_the_new_serve(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    execs: list[list[str]] = []
+    monkeypatch.setattr(update, "WINDOWS", False)
+    monkeypatch.setattr(update, "_show", lambda args: 0)
+    monkeypatch.setattr(update, "_exec", lambda args: execs.append(list(args)))
+    monkeypatch.setattr(update.shutil, "which", lambda _: "/home/me/.local/bin/blunderbook")
+    relaunch = ["blunderbook", "serve", "--port", "8732"]
+    assert update.reinstall(["uv"], done="Done.", relaunch=relaunch) == 0
+    assert execs == [["/home/me/.local/bin/blunderbook", "serve", "--port", "8732"]]
+    assert capsys.readouterr().out == "Done.\n"
+
+
+def test_posix_relaunch_without_blunderbook_on_path(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(update, "WINDOWS", False)
+    monkeypatch.setattr(update, "_show", lambda args: 0)
+    monkeypatch.setattr(update, "_exec", lambda args: pytest.fail("nothing to run"))
+    monkeypatch.setattr(update.shutil, "which", lambda _: None)
+    assert update.reinstall(["uv"], done="Done.", relaunch=["blunderbook", "serve"]) == 0
+    assert capsys.readouterr().out == "Done.\nNow run: blunderbook serve\n"
+
+
+def test_no_relaunch_after_a_failed_reinstall(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(update, "WINDOWS", False)
+    monkeypatch.setattr(update, "_show", lambda args: 2)
+    monkeypatch.setattr(update, "_exec", lambda args: pytest.fail("started a broken install"))
+    assert update.reinstall(["uv"], done="Done.", relaunch=["blunderbook", "serve"]) == 2
+
+
+def test_availability(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(update, "_direct_url", lambda package: None)
+    assert "installed from a git folder" in (update.availability() or "")
+    monkeypatch.setattr(update, "source", lambda: tmp_path)
+    monkeypatch.setattr(update.shutil, "which", lambda name: None if name == "uv" else name)
+    assert (
+        update.availability()
+        == "uv isn't on your PATH. Install uv (docs.astral.sh/uv), then try again."
+    )
+    monkeypatch.setattr(update.shutil, "which", lambda name: name)
+    assert update.availability() is None
+
+
 @pytest.mark.skipif(shutil.which("powershell") is None, reason="Windows PowerShell only")
 def test_the_windows_script_parses() -> None:
     """PowerShell's own parser accepts it (nothing runs)."""

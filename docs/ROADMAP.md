@@ -5,7 +5,7 @@ Blunderbook, see the [README](../README.md). The spec is [CLAUDE.md](../CLAUDE.m
 
 ## Status
 
-_Last updated: 2026-11-21_
+_Last updated: 2026-12-01_
 
 | Milestone | State | Notes |
 |---|---|---|
@@ -31,6 +31,7 @@ _Last updated: 2026-11-21_
 | M19 Journal | Done (5/5) | Extension: fast chess notes in Markdown, with PGN and FEN that play on a board |
 | M20 Cost, not count | Planned | Patterns: what each cause, time control and opening costs you, in points per 10 games |
 | M21 Solid core | In progress (7/10) | Fewer false entries, the evals kept, `reanalyse`, more suggested causes, a fairer re-test |
+| M22 Update from the page | Done (1/1) | A footer on every tab: Check for updates, then Update and restart, extensions included |
 
 **Order of work** (decided 2026-11-20, revised 2026-11-21, see Decided):
 
@@ -55,6 +56,10 @@ _Stage 3: your old games_
 
 8. **21.4 `reanalyse`.** One run brings old games to every rule from stages 1 and 2.
 
+_Between stages 3 and 4, asked for on 2026-12-01_
+
+- **M22 Update from the page.** Done 2026-12-01; it changes no rule, so the order goes on.
+
 _Stage 4: Patterns, from checked entries_
 
 9. **M20 Cost, not count.** Its costs add up swings, so they come after 21.3 and 21.4.
@@ -73,7 +78,8 @@ _Stage 6: the milestones planned before M21_
 
 The milestone and slice numbers stay as they are; only the order changes.
 
-**Next up:** M20, cost, not count (stage 4), then 21.9. Run `blunderbook reanalyse` once
+**Next up:** M20, cost, not count (stage 4), then 21.9. M22, updating from the page, is
+done. Run `blunderbook reanalyse` once
 to bring your saved games up to the new rules. Done in M21 so far: 21.2, the clean-game
 fixture; 21.1, keep the evals; 21.10, the engine's safety limit; 21.3, check each flag with
 the move you played; 21.6, fairer re-test answers; 21.5, more suggested causes; 21.4,
@@ -1312,7 +1318,9 @@ place of Python, uv, a git clone and a separate Stockfish.
       Gatekeeper and SmartScreen steps, how to check a download, where your data lives.
 - [ ] **15.8** "Check for updates": in Setup and `update --check`, asks GitHub for the latest
       build's commit, only when pressed; it links to the release and never installs. A new
-      network call, to list in CLAUDE.md §1.3.
+      network call, to list in CLAUDE.md §1.3. The page's footer (M22) already has the
+      button for a git install; in the frozen app `/api/update` gives a reason (15.5), so
+      the footer offers this check instead and never "Update and restart".
 - **Not in it:** signing, app stores, automatic updates, phones, a full settings page,
   installers (`.msi`, `.deb`), extensions from outside the app (a user folder, downloads).
 - **Risks:** Windows and Linux are checked only by CI's smoke test until someone opens each
@@ -2109,6 +2117,40 @@ The slices run in the Order of work at the top, not by number: stages 1 to 3 (21
 - **Later, not in M21:** a "spot the threat" re-test for missed threats (name the
   opponent's move), and playing out the best line for tactics longer than one move.
 
+### M22 Update from the page (done 2026-12-01)
+
+Asked for on 2026-12-01: an update button in the app, extensions included. Everything it
+needs was in `update.py` (7.4), so it's one slice.
+
+- [x] **22.1** The footer, its routes, and `serve` restarting itself.
+      - **`update.py`:** `availability()` (why this copy can't update, with no network: not
+        from a git folder, a development copy, no git or uv); `reinstall(relaunch=…)`: after
+        a good reinstall, macOS and Linux become the command (`os.execv`, the same process),
+        and the Windows window runs it after "up to date".
+      - **Routes (`api/routes_update.py`):** `GET /api/update` (version, a `boot` id per start,
+        the reason, Windows); `POST /api/update/check` (`update.check`, the first 10 commits
+        and a count, the extensions kept by title and any left out); `POST /api/update`
+        (`same_origin`; 409 while an import runs, and `ImportJobs.close()` refuses new ones
+        until it's down, `reopen()` if git refuses; then `check`, `apply`, and the restart
+        hook; 503 with no hook). Nothing from the request reaches git or uv.
+      - **`serve`:** passes `create_app(restart=…)`, which sets `should_exit`, so uvicorn
+        answers the request and stops cleanly. Then `_restart_updated`: the same
+        `_reinstall` helper as `blunderbook update` (extensions that left are turned off,
+        one `--with` per extension), relaunching `blunderbook serve --port N` without
+        `--open`. A failed reinstall exits 1 with what to run.
+      - **The page (`js/update.js`):** the footer after the views (extension sections go in
+        before it); checking, the list, Update and restart, polling `boot`, a reload, and a
+        red line after 3 minutes.
+      - **Tests:** `tests/test_update_page.py` (routes, stubbed git); `test_update.py`
+        (relaunch, availability, the Windows script's relaunch line); `test_cli_serve.py`
+        (the restart: the same uv command, exec of `serve --port N`, a failed reinstall,
+        Windows); `test_web.py` (the fields `update.js` reads).
+      - **By hand (2026-12-01):** a scratch `uv tool install` of a clone one commit behind,
+        with the Journal, in its own tool folder and HOME. Check listed the commit; Update
+        fast-forwarded, reinstalled with the Journal and came back on the same port in about
+        3 s, the same process with a new `boot`; in Chrome the page reloaded on its own.
+        Windows: the script is tested, not run (no Windows machine).
+
 ## Development notes
 
 ```sh
@@ -2143,6 +2185,20 @@ dependency, still works, so that warning is filtered too.
   no on its proposed rule (21.7, 21.8 and 21.9).
 
 ### Decided
+
+- **2026-12-01: Updating from the page (M22).** Asked for: an update button in the app,
+  extensions included. You picked:
+  - **Check, then Update and restart**, not a check that only says to run the command: the
+    server stops, reinstalls and starts itself again on the same port, and the page reloads
+    when its `boot` id changes. The reinstall happens after the server stops, because it
+    replaces the running program's files (Windows refuses to while it runs).
+  - **One update covers the extensions**, as `update` does (2026-11-08): they're in the same
+    repo, so a per-extension update couldn't do anything different. Adding and removing
+    extensions stays in M15's Extensions page (15.2).
+  - **A footer on every tab**, not a header item: quiet, and the phone header stays one row.
+  - It's a network call when you press a button, like `update` (CLAUDE.md §1.3). Both POSTs
+    refuse another website (403). It only fast-forwards to the folder's own upstream, with
+    the same refusals as the command, so a page can't make it run anything else.
 
 - **2026-11-21: How `reanalyse` treats your entries (21.4).**
   - **No longer flagged: kept, marked, still re-tested.** Your notes are never lost, and

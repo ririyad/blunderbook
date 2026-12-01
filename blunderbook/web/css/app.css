@@ -387,3 +387,13 @@ a.hist:hover{text-decoration:underline}
 
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:9px 16px;border-radius:var(--radius-sm);font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
 .toast.on{opacity:1}
+
+/* the footer: the version and "Check for updates" (js/update.js) */
+.foot{margin-top:40px;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px}
+.foot p{margin:0 0 6px}
+.foot-link{background:none;border:0;padding:0;color:var(--blue);cursor:pointer;text-decoration:underline;font-size:inherit}
+.foot-link:disabled{color:var(--muted);cursor:default}
+.foot-out{max-width:720px}
+.foot-list{margin:0 0 8px;padding-left:18px}
+.foot-bad{color:var(--red)}
+@media (pointer:coarse){.foot-link{min-height:44px}}

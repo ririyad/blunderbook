@@ -26,7 +26,7 @@ Owner: Rashed (backend engineer, 10+ yrs). Single user. Runs on his own computer
    the user runs a sync or asks for their ratings (the Profile extension's button or
    command), in the optional AI explanation (off by default), when the user presses its
    button, in `update`, a `git fetch` from the install folder's own remote, when the
-   user runs it, and in the Rankings extension's update (FIDE, Lichess, Chess.com), when
+   user runs it or presses the page's "Check for updates" or "Update and restart", and in the Rankings extension's update (FIDE, Lichess, Chess.com), when
    the user runs it or presses its button. Backups are local files too: the app never
    uploads them.
    For an off-site copy, the user points the backup folder at a folder their cloud drive syncs.
@@ -113,6 +113,7 @@ blunderbook/
 │   ├── host.py                # the host API extensions use: Log (read-only), settings, engine
 │   ├── webcheck.py            # page-file checks, reused by extensions' tests (§12)
 │   ├── update.py              # `update` and `ext install`: git fetch, fast-forward, reinstall
+│   │                          #   (also the page's update, through api/routes_update.py)
 │   ├── printing.py            # the A4 print page: fills web/print.html, boards as SVG
 │   ├── sources/
 │   │   ├── base.py            # SourceAdapter protocol: fetch_new_pgn(since) -> str
@@ -128,6 +129,7 @@ blunderbook/
 │   │   ├── routes_retest.py
 │   │   ├── routes_patterns.py
 │   │   ├── routes_explain.py  # the optional AI explanation
+│   │   ├── routes_update.py   # the footer's "Check for updates" and "Update and restart"
 │   │   └── schemas.py         # pydantic request/response models
 │   └── web/                   # static frontend (no build)
 │       ├── index.html
@@ -139,6 +141,7 @@ blunderbook/
 │       ├── js/format.js       # pure display helpers: evals, clocks, dates, results, pills
 │       ├── js/causes.js       # the fixed cause list (a test checks it against CAUSES)
 │       ├── js/explain.js      # the optional AI explanation block (Log and Re-test)
+│       ├── js/update.js       # the footer: version, Check for updates, Update and restart
 │       ├── js/board.js        # board renderer (ported from the demo)
 │       ├── js/steps.js        # a board's step controls and ← → Home End, shared by every view
 │       ├── js/views/*.js
@@ -690,7 +693,7 @@ They return **PGN text only**. The importer does everything else.
 | `reanalyse [--game ID] [--all] [--depth N] [--stockfish PATH]` | Analyse saved games again (FEN entries too, from the inaccuracy line) and save each as soon as it's done. Without `--all`, only games not judged by this engine, at this depth, by `engine.RULES_VERSION` (bump it when §7.6 or §7.7 changes), so running it again after Ctrl+C or an engine error picks up where it stopped. `--game` picks one game. Backs up first (`-pre-reanalyse`, without rotation); if that fails, nothing changes. Per game, in one transaction: new engine, depth, settings, rules version and positions. An entry still flagged gets the new engine facts, re-test answers and suggestions; your notes, confirmed causes, attempts and schedule stay. A new flag is a new entry, due today, unless you deleted that move's entry. An entry no longer flagged stays, with `unflagged_at`, and the Log says "Not flagged by the last analysis". A game that hits the safety limit is left as it was. Exits 1 only when it can't run or the engine fails. |
 | `fen "FEN" --move e2e4 [--opponent X] [--date YYYY-MM-DD] [--stockfish PATH]` | Quick entry for one position; you're the side to move. The move is UCI (`e7e8` promotes to a queen) or SAN. Logs it even below the blunder line, with its judgment (`??` / `?` / `?!`, or "as a missed win"). A move under the inaccuracy line, or Stockfish's own choice, isn't logged: there'd be nothing to re-test. The FEN must include the side to move. Logging the same entry again says "already logged (entry #N)" without running Stockfish. |
 | `sync [lichess\|chesscom\|all]` | Run adapters, then import. |
-| `serve [--port 8732] [--open]` | Start the web app on `127.0.0.1` only. It takes the port first: a busy port is a plain message and nothing is touched (on Windows the port is held exclusively, so two servers can't share it). Then the daily backup check, then the database is opened, created if missing or upgraded after a `-pre-migrate` backup, before the first request. Then each extension that's on is loaded and its database opened the same way; one that can't be used is a warning and is left out. Quiet: no access log. Ctrl+C stops it with exit 0. `--open` opens the page in the browser once the port listens; no browser is a message, not a failure. Imports started on the page run inside it. |
+| `serve [--port 8732] [--open]` | Start the web app on `127.0.0.1` only. It takes the port first: a busy port is a plain message and nothing is touched (on Windows the port is held exclusively, so two servers can't share it). Then the daily backup check, then the database is opened, created if missing or upgraded after a `-pre-migrate` backup, before the first request. Then each extension that's on is loaded and its database opened the same way; one that can't be used is a warning and is left out. Quiet: no access log. Ctrl+C stops it with exit 0. `--open` opens the page in the browser once the port listens; no browser is a message, not a failure. Imports started on the page run inside it. "Update and restart" on the page stops it, reinstalls as `update` does (same helper), and starts `serve --port N` again: on macOS and Linux this process becomes the new one (`os.execv`), on Windows the reinstall's window runs it. A failed reinstall exits 1 with what to run. |
 | `print [--ids 1,2] [--due] --out FILE.html` | Write the A4 print page (2 entries per page). |
 | `ai show` | AI explanations on or off, the model, and whether a key is set (never the key). |
 | `ai set-key` | Ask for the OpenRouter key with hidden input and save it. Empty input removes it. |
@@ -758,13 +761,23 @@ GET    /api/blunders/{id}/explanation/prompt   {model, system, user}: exactly wh
 POST   /api/blunders/{id}/explanation          asks OpenRouter, saves it (replacing the one before)
                                   -> {text, model, created_at}
 
+GET    /api/update                {version, boot, reason, windows}: no network. reason says why
+                                  this copy can't update from the page (a development copy, not
+                                  from git, no git or uv, no serve to restart); null when it can
+POST   /api/update/check          git fetch -> {head, upstream, new (at most 10), more, extensions,
+                                  gone}; a refusal (local changes, diverged, no upstream) is a 409
+POST   /api/update                fast-forward, then serve restarts and reinstalls -> 202
+                                  {upstream, windows}; 409 while an import runs (and no import
+                                  starts after it); 503 with no serve to restart
+
 GET    /api/extensions            [{name, title, css}]: the extensions with a page, a tab each
 *      /api/ext/{name}/...        an extension's own routes (§15)
 GET    /ext/{name}/...            an extension's page files, with the page's own headers
 ```
 
 Settings, the engine path and syncs go through the CLI only. There are no routes for them in
-v1. Imports and FEN entries run on the CLI and on the page, through the same code
+v1. Updating is the exception: both POST routes refuse another website's `Origin` (403), and
+nothing from the request reaches git or uv. Imports and FEN entries run on the CLI and on the page, through the same code
 (`importer.py`), so the same file gives the same entries either way.
 
 Web import:
@@ -940,6 +953,12 @@ or the user goes through `esc()` before it goes into HTML. Files are sent with
   control, re-test history, a one-line "biggest leak" insight. The numbers link to what's
   behind them: a cause (and the biggest leak) to `#log?cause=…`, "Blunders logged" to the
   Log, "Due for re-test" to Re-test, and "Review them" to `#log?notes=missing`.
+- **Footer** (`js/update.js`, every tab, after the views): "Blunderbook {version} · Check
+  for updates". A reason it can't update is shown when it's pressed (no network then).
+  Checking lists the new commits, the extensions updated with it and any left out, then
+  **Update and restart**. While it restarts: an `aria-live` line, `/api/update` polled every
+  second until `boot` changes, then a reload; after 3 minutes a red "Blunderbook hasn't come
+  back".
 - **Print page** (`print.html`): A4, black and white, two entries per page, laid out like
   the original paper Blunder Log (board diagram, game info, I played / Best was, causes
   ticked, thinking, lesson, "Re-tested on ___ ☐ Solved ☐ Missed again"). Printed through the
@@ -1046,6 +1065,8 @@ Design language (from the demo and the paper template):
     your rating over time next to your blunders.
 19. **Journal (extension):** chess notes in Markdown, with PGN and FEN blocks and moves in
     sentences that play on a board, Analyse with your Stockfish, history and export.
+22. **Update from the page:** a footer with the version, "Check for updates" and "Update and
+    restart", which runs `update`'s steps and restarts `serve` on the same port.
 
 Future (not v1): a side picker for web imports, FEN board editor in the browser, settings page, more opt-in AI helpers (reflection questions, cause suggestions from your notes, a monthly digest; same `[ai]` rules,
 off by default, key in config), Anki/Lichess-study export, mobile-friendly PWA.

@@ -9,6 +9,7 @@
 
 import { api } from "./api.js";
 import { onRetry, showError } from "./ui.js";
+import { mountFooter } from "./update.js";
 import * as games from "./views/games.js";
 import * as importView from "./views/import.js";
 import * as log from "./views/log.js";
@@ -98,7 +99,7 @@ async function addExtensions() {
     section.className = "view";
     section.id = "view-" + x.name;
     section.setAttribute("aria-label", x.title);
-    app.append(section);
+    app.insertBefore(section, document.getElementById("foot")); // the footer stays last
     if (x.css) {
       const link = document.createElement("link");
       link.rel = "stylesheet";
@@ -131,3 +132,4 @@ await addExtensions(); // first: #journal/... must find its tab
 route();
 refreshBadge();
 importView.resume(); // an import that's still running shows on its tab
+mountFooter();
